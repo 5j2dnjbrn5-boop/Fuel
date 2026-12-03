@@ -4,7 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Smart Fuel & GPS Tracker</title>
-    <!-- Leaflet CSS สำหรับแผนที่ -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
         :root {
@@ -19,7 +18,13 @@
         .stat-box { background: rgba(255,255,255,0.05); padding: 12px; border-radius: 12px; text-align: center; }
         .stat-val { font-size: 1.6rem; font-weight: bold; color: var(--primary); }
         .stat-label { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
-        #map { height: 250px; border-radius: 12px; margin-bottom: 16px; z-index: 1; }
+        #map { height: 250px; border-radius: 12px; margin-bottom: 16px; z-index: 1; background: #1e293b; }
+        
+        /* แปลง OpenStreetMap ให้เป็น Dark Mode สวยๆ โดยไม่ต้องง้อ API Key */
+        .dark-tiles {
+            filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+        }
+
         button {
             width: 100%; padding: 14px; border: none; border-radius: 12px;
             font-size: 1rem; font-weight: bold; cursor: pointer; transition: 0.2s;
@@ -27,6 +32,7 @@
         .btn-start { background: var(--success); color: white; }
         .btn-stop { background: var(--danger); color: white; }
         .btn-refuel { background: var(--warning); color: #000; margin-top: 8px; }
+        .btn-sim { background: #334155; color: #cbd5e1; margin-top: 8px; font-size: 0.85rem; padding: 10px; }
         .fuel-bar-bg { width: 100%; height: 20px; background: #334155; border-radius: 10px; overflow: hidden; margin: 10px 0; }
         .fuel-bar-fill { height: 100%; background: var(--success); width: 100%; transition: width 0.3s; }
         .alert { background: rgba(239, 68, 68, 0.2); border: 1px solid var(--danger); color: #fca5a5; padding: 12px; border-radius: 12px; margin-bottom: 16px; display: none; }
@@ -55,7 +61,7 @@
         </div>
         <div style="display:flex; justify-content:space-between; font-size:0.85rem; color:#94a3b8;">
             <span>วิ่งได้อีก ~<strong id="estRange" style="color:white;">180</strong> กม.</span>
-            <span>อัตราเฉลี่ย: <strong id="baseRateDisplay">45</strong> กม./ลิตร</span>
+            <span>อัตราเฉลี่ย: <strong id="baseRateDisplay">45.0</strong> กม./ลิตร</span>
         </div>
         <button class="btn-refuel" onclick="refuel()">⛽ บันทึกการเติมน้ำมัน (เต็มถัง)</button>
     </div>
@@ -84,8 +90,9 @@
         <!-- แผนที่เส้นทาง -->
         <div id="map"></div>
 
-        <button id="toggleBtn" class="btn-start" onclick="toggleTracking()">▶ เริ่มจับเส้นทาง (เปิดจอค้างไว้)</button>
-        <p id="gpsStatus" style="font-size:0.8rem; color:#94a3b8; text-align:center; margin-bottom:0;">สถานะ GPS: รอเริ่มงาน</p>
+        <button id="toggleBtn" class="btn-start" onclick="toggleTracking()">▶ เริ่มจับเส้นทาง (GPS จริง)</button>
+        <button id="simBtn" class="btn-sim" onclick="toggleSimulation()">🧪 จำลองการขับรถ (เทสระบบโดยไม่ใช้ GPS)</button>
+        <p id="gpsStatus" style="font-size:0.8rem; color:#94a3b8; text-align:center; margin-bottom:0; margin-top:10px;">สถานะ GPS: รอเริ่มงาน</p>
     </div>
 
     <!-- ประวัติการขับขี่ -->
@@ -95,39 +102,41 @@
     </div>
 </div>
 
-<!-- Leaflet JS -->
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-    // --- การตั้งค่ารถเริ่มต้น (ปรับแก้ได้ตามรุ่นรถ) ---
-    const TANK_CAPACITY = 4.0; // ความจุถังน้ำมัน (ลิตร)
+    const TANK_CAPACITY = 4.0;
     let state = JSON.parse(localStorage.getItem('fuelTrackerState')) || {
         currentFuel: 4.0,
-        baseConsumption: 45.0, // กม./ลิตร (ค่าเริ่มต้น)
+        baseConsumption: 45.0,
         distSinceLastRefuel: 0,
         trips: []
     };
 
-    // ตัวแปรสำหรับการวิ่งปัจจุบัน
     let isTracking = false;
+    let isSimulating = false;
     let watchId = null;
+    let simInterval = null;
     let wakeLock = null;
     let currentTrip = { distance: 0, fuelUsed: 0, coords: [], startTime: null };
     let lastPos = null;
 
-    // ตั้งค่าแผนที่
-    const map = L.map('map').setView([13.7563, 100.5018], 15);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-        attribution: '© OpenStreetMap'
+    // ใช้ OpenStreetMap ฟรี 100% + className 'dark-tiles' ทำโหมดมืด
+    const initialCoords = [8.6416, 99.8973]; // พิกัดเริ่มต้น
+    const map = L.map('map').setView(initialCoords, 15);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '© OpenStreetMap',
+        className: 'dark-tiles'
     }).addTo(map);
+
     let routeLine = L.polyline([], { color: '#3b82f6', weight: 5 }).addTo(map);
-    let marker = L.circleMarker([13.7563, 100.5018], { radius: 8, color: '#22c55e', fillOpacity: 1 }).addTo(map);
+    let marker = L.circleMarker(initialCoords, { radius: 8, color: '#22c55e', fillOpacity: 1 }).addTo(map);
 
     function saveState() {
         localStorage.setItem('fuelTrackerState', JSON.stringify(state));
         updateUI();
     }
 
-    // สูตรคำนวณระยะทางระหว่างพิกัด GPS 2 จุด (Haversine Formula) คืนค่าเป็น กิโลเมตร
     function getDistanceKm(lat1, lon1, lat2, lon2) {
         const R = 6371;
         const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -138,7 +147,6 @@
         return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
     }
 
-    // Logic คำนวณตัวคูณการกินน้ำมันตามความเร็ว
     function getSpeedPenalty(speedKmh) {
         if (speedKmh < 5) return { factor: 1.0, label: "จอดนิ่ง", color: "#94a3b8" };
         if (speedKmh < 40) return { factor: 1.15, label: "ในเมือง (รถติด)", color: "#f59e0b" };
@@ -147,67 +155,110 @@
         return { factor: 1.50, label: "ซิ่ง! ซดน้ำมัน", color: "#ef4444" };
     }
 
-    // ขอสิทธิ์เปิดหน้าจอค้าง (ป้องกัน Browser หลับตอนขับ)
     async function requestWakeLock() {
         try {
-            if ('wakeLock' in navigator) {
-                wakeLock = await navigator.wakeLock.request('screen');
-            }
+            if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
         } catch (err) { console.log('WakeLock Error:', err); }
     }
 
+    function startNewTripSession() {
+        currentTrip = { distance: 0, fuelUsed: 0, coords: [], startTime: new Date().toLocaleString('th-TH') };
+        lastPos = null;
+        routeLine.setLatLngs([]);
+        requestWakeLock();
+    }
+
+    function endTripSession() {
+        if (wakeLock) wakeLock.release();
+        if (currentTrip.distance > 0.05) {
+            state.trips.unshift(currentTrip);
+            if (state.trips.length > 10) state.trips.pop();
+            saveState();
+        }
+    }
+
     function toggleTracking() {
+        if (isSimulating) return alert("กรุณาหยุดโหมดจำลองก่อนครับ");
         const btn = document.getElementById('toggleBtn');
+        
         if (!isTracking) {
-            // เริ่มจับ GPS
             if (!navigator.geolocation) return alert("เบราว์เซอร์ไม่รองรับ GPS");
             isTracking = true;
-            currentTrip = { distance: 0, fuelUsed: 0, coords: [], startTime: new Date().toLocaleString('th-TH') };
-            lastPos = null;
-            routeLine.setLatLngs([]);
-            
+            startNewTripSession();
             btn.className = 'btn-stop';
             btn.innerText = '⏹ จบทริป & บันทึกเส้นทาง';
-            requestWakeLock();
+            document.getElementById('gpsStatus').innerText = "กำลังค้นหาสัญญาณ GPS...";
 
             watchId = navigator.geolocation.watchPosition(onPositionUpdate, onPositionError, {
-                enableHighAccuracy: true, maximumAge: 0, timeout: 5000
+                enableHighAccuracy: true, maximumAge: 0, timeout: 10000
             });
         } else {
-            // หยุดและบันทึก
             isTracking = false;
             navigator.geolocation.clearWatch(watchId);
-            if (wakeLock) wakeLock.release();
-
             btn.className = 'btn-start';
-            btn.innerText = '▶ เริ่มจับเส้นทาง (เปิดจอค้างไว้)';
+            btn.innerText = '▶ เริ่มจับเส้นทาง (GPS จริง)';
             document.getElementById('gpsStatus').innerText = "สถานะ GPS: บันทึกทริปเรียบร้อย";
+            endTripSession();
+        }
+    }
 
-            if (currentTrip.distance > 0.05) { // บันทึกเฉพาะทริปที่วิ่งเกิน 50 เมตร
-                state.trips.unshift(currentTrip);
-                if (state.trips.length > 10) state.trips.pop(); // เก็บ 10 ทริปล่าสุด
-                saveState();
-            }
+    // โหมดจำลองการขับรถเอาไว้เทสเล่นบนเตียง
+    function toggleSimulation() {
+        if (isTracking) return alert("กรุณาหยุด GPS จริงก่อนครับ");
+        const simBtn = document.getElementById('simBtn');
+
+        if (!isSimulating) {
+            isSimulating = true;
+            startNewTripSession();
+            simBtn.style.background = '#ef4444';
+            simBtn.style.color = 'white';
+            simBtn.innerText = '⏹ หยุดโหมดจำลอง & บันทึก';
+            document.getElementById('gpsStatus').innerText = "🧪 กำลังจำลองการขับขี่...";
+
+            let simLat = initialCoords[0];
+            let simLng = initialCoords[1];
+            let simTime = Date.now();
+
+            simInterval = setInterval(() => {
+                // จำลองการเคลื่อนที่ไปทางทิศตะวันออกเฉียงเหนือ + สุ่มความเร็ว 35 - 95 กม./ชม.
+                const fakeSpeedKmh = Math.floor(Math.random() * 60) + 35; 
+                const distIn1Sec = (fakeSpeedKmh / 3600); // กม. ที่วิ่งได้ใน 1 วินาที
+                simLat += (distIn1Sec / 111) * 0.7;
+                simLng += (distIn1Sec / 111) * 0.7;
+                simTime += 1000;
+
+                onPositionUpdate({
+                    coords: { latitude: simLat, longitude: simLng, speed: fakeSpeedKmh / 3.6, accuracy: 5 },
+                    timestamp: simTime
+                });
+            }, 1000);
+        } else {
+            isSimulating = false;
+            clearInterval(simInterval);
+            simBtn.style.background = '#334155';
+            simBtn.style.color = '#cbd5e1';
+            simBtn.innerText = '🧪 จำลองการขับรถ (เทสระบบโดยไม่ใช้ GPS)';
+            document.getElementById('gpsStatus').innerText = "สถานะ: จบการจำลองและบันทึกทริปแล้ว";
+            endTripSession();
         }
     }
 
     function onPositionUpdate(pos) {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        // แปลงความเร็วจาก m/s เป็น km/h (ถ้า GPS ไม่ส่ง speed มา ให้คำนวณเอง)
         let speedKmh = pos.coords.speed ? (pos.coords.speed * 3.6) : 0;
 
-        document.getElementById('gpsStatus').innerText = `GPS แม่นยำ: ±${Math.round(pos.coords.accuracy)} เมตร`;
+        if (!isSimulating) {
+            document.getElementById('gpsStatus').innerText = `GPS แม่นยำ: ±${Math.round(pos.coords.accuracy)} เมตร`;
+        }
         
-        // อัปเดตแผนที่
         const newLatLng = [lat, lng];
         marker.setLatLng(newLatLng);
         map.panTo(newLatLng);
 
         if (lastPos) {
             const dist = getDistanceKm(lastPos.lat, lastPos.lng, lat, lng);
-            // กรองสัญญาณ GPS กระโดด (Noise) ต้องขยับเกิน 5 เมตร และไม่กระโดดเกิน 1 กม. ในพริบตา
-            if (dist > 0.005 && dist < 1.0) {
+            if (dist > 0.003 && dist < 1.0) {
                 if (!pos.coords.speed) {
                     const timeDiffHours = (pos.timestamp - lastPos.time) / 3600000;
                     speedKmh = timeDiffHours > 0 ? (dist / timeDiffHours) : 0;
@@ -217,7 +268,6 @@
                 const effectiveConsumption = state.baseConsumption / penalty.factor;
                 const fuelConsumed = dist / effectiveConsumption;
 
-                // อัปเดตค่าทริปและน้ำมันในถัง
                 currentTrip.distance += dist;
                 currentTrip.fuelUsed += fuelConsumed;
                 currentTrip.coords.push(newLatLng);
@@ -227,7 +277,6 @@
 
                 routeLine.addLatLng(newLatLng);
                 
-                // อัปเดตหน้าปัด
                 document.getElementById('speedVal').innerText = Math.round(speedKmh);
                 document.getElementById('distVal').innerText = currentTrip.distance.toFixed(2);
                 document.getElementById('fuelUsedVal').innerText = currentTrip.fuelUsed.toFixed(3);
@@ -246,19 +295,20 @@
     }
 
     function onPositionError(err) {
-        document.getElementById('gpsStatus').innerText = `GPS Error: ${err.message}`;
+        isTracking = false;
+        const btn = document.getElementById('toggleBtn');
+        btn.className = 'btn-start';
+        btn.innerText = '▶ เริ่มจับเส้นทาง (GPS จริง)';
+        document.getElementById('gpsStatus').innerHTML = `<span style="color:#ef4444;">⚠️ GPS Error: ${err.message} (เช็กการอนุญาต Location ใน Safari)</span>`;
     }
 
-    // ฟังก์ชันบันทึกการเติมน้ำมัน & ปรับจูนอัตราสิ้นเปลืองอัตโนมัติ (Self-Calibrating)
     function refuel() {
         const litersInput = prompt(`เติมน้ำมันไปกี่ลิตรครับ? (วิ่งมาแล้ว ${state.distSinceLastRefuel.toFixed(1)} กม. ตั้งแต่เติมรอบก่อน)`, "3.2");
         const liters = parseFloat(litersInput);
         if (isNaN(liters) || liters <= 0) return;
 
-        // ถ้าวิ่งมาเกิน 20 กม. ระบบจะเรียนรู้ค่าอัตราสิ้นเปลืองจริงของรถให้แม่นขึ้น!
         if (state.distSinceLastRefuel > 20) {
             const actualRate = state.distSinceLastRefuel / liters;
-            // เฉลี่ยค่าเก่า 70% + ค่าจริงใหม่ 30% เพื่อไม่ให้ค่าเหวี่ยงเกินไป
             state.baseConsumption = (state.baseConsumption * 0.7) + (actualRate * 0.3);
             alert(`ระบบอัปเดตอัตราสิ้นเปลืองเฉลี่ยของรถคุณเป็น ${state.baseConsumption.toFixed(1)} กม./ลิตร แล้ว!`);
         }
@@ -268,7 +318,6 @@
         saveState();
     }
 
-    // วาดเส้นทางย้อนหลังเมื่อกดดูประวัติ
     function viewTripOnMap(index) {
         const trip = state.trips[index];
         if (trip && trip.coords.length > 0) {
@@ -289,7 +338,6 @@
         document.getElementById('estRange').innerText = estRange;
         document.getElementById('baseRateDisplay').innerText = state.baseConsumption.toFixed(1);
 
-        // แจ้งเตือนถ้าน้ำมันเหลือน้อยกว่า 25% หรือวิ่งได้ไม่ถึง 35 กม.
         const alertBox = document.getElementById('lowFuelAlert');
         if (pct <= 25 || estRange <= 35) {
             alertBox.style.display = 'block';
@@ -298,7 +346,6 @@
             alertBox.style.display = 'none';
         }
 
-        // แสดงประวัติการเดินทาง
         const historyEl = document.getElementById('tripHistory');
         if (state.trips.length === 0) {
             historyEl.innerHTML = '<p style="color:#64748b; font-size:0.9rem;">ยังไม่มีประวัติการเดินทาง</p>';
