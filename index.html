@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Smart Fuel & GPS Tracker</title>
+    <!-- Leaflet CSS สำหรับแผนที่ -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root {
+            --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
+            --primary: #3b82f6; --danger: #ef4444; --success: #22c55e; --warning: #f59e0b;
+        }
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+        .container { max-width: 500px; margin: 0 auto; }
+        .card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .stat-box { background: rgba(255,255,255,0.05); padding: 12px; border-radius: 12px; text-align: center; }
+        .stat-val { font-size: 1.6rem; font-weight: bold; color: var(--primary); }
+        .stat-label { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
+        #map { height: 250px; border-radius: 12px; margin-bottom: 16px; z-index: 1; }
+        button {
+            width: 100%; padding: 14px; border: none; border-radius: 12px;
+            font-size: 1rem; font-weight: bold; cursor: pointer; transition: 0.2s;
+        }
+        .btn-start { background: var(--success); color: white; }
+        .btn-stop { background: var(--danger); color: white; }
+        .btn-refuel { background: var(--warning); color: #000; margin-top: 8px; }
+        .fuel-bar-bg { width: 100%; height: 20px; background: #334155; border-radius: 10px; overflow: hidden; margin: 10px 0; }
+        .fuel-bar-fill { height: 100%; background: var(--success); width: 100%; transition: width 0.3s; }
+        .alert { background: rgba(239, 68, 68, 0.2); border: 1px solid var(--danger); color: #fca5a5; padding: 12px; border-radius: 12px; margin-bottom: 16px; display: none; }
+        .history-item { border-bottom: 1px solid #334155; padding: 10px 0; font-size: 0.9rem; }
+        .history-item:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2 style="margin-top:0;">⛽ Smart Ride & Fuel Log</h2>
+
+    <!-- กล่องแจ้งเตือนเติมน้ำมัน -->
+    <div id="lowFuelAlert" class="alert">
+        ⚠️ <strong>น้ำมันใกล้หมดแล้ว!</strong> คาดว่าวิ่งได้อีกไม่เกิน <span id="estRangeAlert">0</span> กม. ควรแวะปั๊มเร็วๆ นี้
+    </div>
+
+    <!-- สถานะน้ำมันในถัง -->
+    <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span>ระดับน้ำมันคงเหลือ (โดยประมาณ)</span>
+            <strong id="fuelText">4.00 / 4.00 ลิตร</strong>
+        </div>
+        <div class="fuel-bar-bg">
+            <div id="fuelBar" class="fuel-bar-fill"></div>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:0.85rem; color:#94a3b8;">
+            <span>วิ่งได้อีก ~<strong id="estRange" style="color:white;">180</strong> กม.</span>
+            <span>อัตราเฉลี่ย: <strong id="baseRateDisplay">45</strong> กม./ลิตร</span>
+        </div>
+        <button class="btn-refuel" onclick="refuel()">⛽ บันทึกการเติมน้ำมัน (เต็มถัง)</button>
+    </div>
+
+    <!-- หน้าปัด Real-time -->
+    <div class="card">
+        <div class="grid-2" style="margin-bottom: 12px;">
+            <div class="stat-box">
+                <div class="stat-val" id="speedVal">0</div>
+                <div class="stat-label">ความเร็ว (กม./ชม.)</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-val" id="distVal">0.00</div>
+                <div class="stat-label">ระยะทางทริปนี้ (กม.)</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-val" id="fuelUsedVal" style="color:var(--warning);">0.00</div>
+                <div class="stat-label">ใช้น้ำมันไป (ลิตร)</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-val" id="ecoStatus" style="font-size:1.1rem; line-height:1.9rem; color:var(--success);">พร้อมขับ</div>
+                <div class="stat-label">โหมดการขับขี่</div>
+            </div>
+        </div>
+
+        <!-- แผนที่เส้นทาง -->
+        <div id="map"></div>
+
+        <button id="toggleBtn" class="btn-start" onclick="toggleTracking()">▶ เริ่มจับเส้นทาง (เปิดจอค้างไว้)</button>
+        <p id="gpsStatus" style="font-size:0.8rem; color:#94a3b8; text-align:center; margin-bottom:0;">สถานะ GPS: รอเริ่มงาน</p>
+    </div>
+
+    <!-- ประวัติการขับขี่ -->
+    <div class="card">
+        <h3 style="margin-top:0; font-size:1.1rem;">🛣️ ประวัติเส้นทางล่าสุด</h3>
+        <div id="tripHistory"></div>
+    </div>
+</div>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    // --- การตั้งค่ารถเริ่มต้น (ปรับแก้ได้ตามรุ่นรถ) ---
+    const TANK_CAPACITY = 4.0; // ความจุถังน้ำมัน (ลิตร)
+    let state = JSON.parse(localStorage.getItem('fuelTrackerState')) || {
+        currentFuel: 4.0,
+        baseConsumption: 45.0, // กม./ลิตร (ค่าเริ่มต้น)
+        distSinceLastRefuel: 0,
+        trips: []
+    };
+
+    // ตัวแปรสำหรับการวิ่งปัจจุบัน
+    let isTracking = false;
+    let watchId = null;
+    let wakeLock = null;
+    let currentTrip = { distance: 0, fuelUsed: 0, coords: [], startTime: null };
+    let lastPos = null;
+
+    // ตั้งค่าแผนที่
+    const map = L.map('map').setView([13.7563, 100.5018], 15);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        attribution: '© OpenStreetMap'
+    }).addTo(map);
+    let routeLine = L.polyline([], { color: '#3b82f6', weight: 5 }).addTo(map);
+    let marker = L.circleMarker([13.7563, 100.5018], { radius: 8, color: '#22c55e', fillOpacity: 1 }).addTo(map);
+
+    function saveState() {
+        localStorage.setItem('fuelTrackerState', JSON.stringify(state));
+        updateUI();
+    }
+
+    // สูตรคำนวณระยะทางระหว่างพิกัด GPS 2 จุด (Haversine Formula) คืนค่าเป็น กิโลเมตร
+    function getDistanceKm(lat1, lon1, lat2, lon2) {
+        const R = 6371;
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                  Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                  Math.sin(dLon/2) * Math.sin(dLon/2);
+        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+    }
+
+    // Logic คำนวณตัวคูณการกินน้ำมันตามความเร็ว
+    function getSpeedPenalty(speedKmh) {
+        if (speedKmh < 5) return { factor: 1.0, label: "จอดนิ่ง", color: "#94a3b8" };
+        if (speedKmh < 40) return { factor: 1.15, label: "ในเมือง (รถติด)", color: "#f59e0b" };
+        if (speedKmh <= 65) return { factor: 1.0, label: "Eco ประหยัดสุด", color: "#22c55e" };
+        if (speedKmh <= 85) return { factor: 1.25, label: "ขับเร็ว (ต้านลม)", color: "#f59e0b" };
+        return { factor: 1.50, label: "ซิ่ง! ซดน้ำมัน", color: "#ef4444" };
+    }
+
+    // ขอสิทธิ์เปิดหน้าจอค้าง (ป้องกัน Browser หลับตอนขับ)
+    async function requestWakeLock() {
+        try {
+            if ('wakeLock' in navigator) {
+                wakeLock = await navigator.wakeLock.request('screen');
+            }
+        } catch (err) { console.log('WakeLock Error:', err); }
+    }
+
+    function toggleTracking() {
+        const btn = document.getElementById('toggleBtn');
+        if (!isTracking) {
+            // เริ่มจับ GPS
+            if (!navigator.geolocation) return alert("เบราว์เซอร์ไม่รองรับ GPS");
+            isTracking = true;
+            currentTrip = { distance: 0, fuelUsed: 0, coords: [], startTime: new Date().toLocaleString('th-TH') };
+            lastPos = null;
+            routeLine.setLatLngs([]);
+            
+            btn.className = 'btn-stop';
+            btn.innerText = '⏹ จบทริป & บันทึกเส้นทาง';
+            requestWakeLock();
+
+            watchId = navigator.geolocation.watchPosition(onPositionUpdate, onPositionError, {
+                enableHighAccuracy: true, maximumAge: 0, timeout: 5000
+            });
+        } else {
+            // หยุดและบันทึก
+            isTracking = false;
+            navigator.geolocation.clearWatch(watchId);
+            if (wakeLock) wakeLock.release();
+
+            btn.className = 'btn-start';
+            btn.innerText = '▶ เริ่มจับเส้นทาง (เปิดจอค้างไว้)';
+            document.getElementById('gpsStatus').innerText = "สถานะ GPS: บันทึกทริปเรียบร้อย";
+
+            if (currentTrip.distance > 0.05) { // บันทึกเฉพาะทริปที่วิ่งเกิน 50 เมตร
+                state.trips.unshift(currentTrip);
+                if (state.trips.length > 10) state.trips.pop(); // เก็บ 10 ทริปล่าสุด
+                saveState();
+            }
+        }
+    }
+
+    function onPositionUpdate(pos) {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        // แปลงความเร็วจาก m/s เป็น km/h (ถ้า GPS ไม่ส่ง speed มา ให้คำนวณเอง)
+        let speedKmh = pos.coords.speed ? (pos.coords.speed * 3.6) : 0;
+
+        document.getElementById('gpsStatus').innerText = `GPS แม่นยำ: ±${Math.round(pos.coords.accuracy)} เมตร`;
+        
+        // อัปเดตแผนที่
+        const newLatLng = [lat, lng];
+        marker.setLatLng(newLatLng);
+        map.panTo(newLatLng);
+
+        if (lastPos) {
+            const dist = getDistanceKm(lastPos.lat, lastPos.lng, lat, lng);
+            // กรองสัญญาณ GPS กระโดด (Noise) ต้องขยับเกิน 5 เมตร และไม่กระโดดเกิน 1 กม. ในพริบตา
+            if (dist > 0.005 && dist < 1.0) {
+                if (!pos.coords.speed) {
+                    const timeDiffHours = (pos.timestamp - lastPos.time) / 3600000;
+                    speedKmh = timeDiffHours > 0 ? (dist / timeDiffHours) : 0;
+                }
+
+                const penalty = getSpeedPenalty(speedKmh);
+                const effectiveConsumption = state.baseConsumption / penalty.factor;
+                const fuelConsumed = dist / effectiveConsumption;
+
+                // อัปเดตค่าทริปและน้ำมันในถัง
+                currentTrip.distance += dist;
+                currentTrip.fuelUsed += fuelConsumed;
+                currentTrip.coords.push(newLatLng);
+
+                state.currentFuel = Math.max(0, state.currentFuel - fuelConsumed);
+                state.distSinceLastRefuel += dist;
+
+                routeLine.addLatLng(newLatLng);
+                
+                // อัปเดตหน้าปัด
+                document.getElementById('speedVal').innerText = Math.round(speedKmh);
+                document.getElementById('distVal').innerText = currentTrip.distance.toFixed(2);
+                document.getElementById('fuelUsedVal').innerText = currentTrip.fuelUsed.toFixed(3);
+                const ecoEl = document.getElementById('ecoStatus');
+                ecoEl.innerText = penalty.label;
+                ecoEl.style.color = penalty.color;
+
+                saveState();
+            }
+        } else {
+            currentTrip.coords.push(newLatLng);
+            routeLine.addLatLng(newLatLng);
+        }
+
+        lastPos = { lat, lng, time: pos.timestamp };
+    }
+
+    function onPositionError(err) {
+        document.getElementById('gpsStatus').innerText = `GPS Error: ${err.message}`;
+    }
+
+    // ฟังก์ชันบันทึกการเติมน้ำมัน & ปรับจูนอัตราสิ้นเปลืองอัตโนมัติ (Self-Calibrating)
+    function refuel() {
+        const litersInput = prompt(`เติมน้ำมันไปกี่ลิตรครับ? (วิ่งมาแล้ว ${state.distSinceLastRefuel.toFixed(1)} กม. ตั้งแต่เติมรอบก่อน)`, "3.2");
+        const liters = parseFloat(litersInput);
+        if (isNaN(liters) || liters <= 0) return;
+
+        // ถ้าวิ่งมาเกิน 20 กม. ระบบจะเรียนรู้ค่าอัตราสิ้นเปลืองจริงของรถให้แม่นขึ้น!
+        if (state.distSinceLastRefuel > 20) {
+            const actualRate = state.distSinceLastRefuel / liters;
+            // เฉลี่ยค่าเก่า 70% + ค่าจริงใหม่ 30% เพื่อไม่ให้ค่าเหวี่ยงเกินไป
+            state.baseConsumption = (state.baseConsumption * 0.7) + (actualRate * 0.3);
+            alert(`ระบบอัปเดตอัตราสิ้นเปลืองเฉลี่ยของรถคุณเป็น ${state.baseConsumption.toFixed(1)} กม./ลิตร แล้ว!`);
+        }
+
+        state.currentFuel = Math.min(TANK_CAPACITY, state.currentFuel + liters);
+        state.distSinceLastRefuel = 0;
+        saveState();
+    }
+
+    // วาดเส้นทางย้อนหลังเมื่อกดดูประวัติ
+    function viewTripOnMap(index) {
+        const trip = state.trips[index];
+        if (trip && trip.coords.length > 0) {
+            routeLine.setLatLngs(trip.coords);
+            map.fitBounds(routeLine.getBounds());
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+    }
+
+    function updateUI() {
+        const pct = (state.currentFuel / TANK_CAPACITY) * 100;
+        const bar = document.getElementById('fuelBar');
+        bar.style.width = `${pct}%`;
+        bar.style.background = pct < 25 ? '#ef4444' : (pct < 50 ? '#f59e0b' : '#22c55e');
+
+        const estRange = Math.round(state.currentFuel * state.baseConsumption);
+        document.getElementById('fuelText').innerText = `${state.currentFuel.toFixed(2)} / ${TANK_CAPACITY.toFixed(2)} ลิตร`;
+        document.getElementById('estRange').innerText = estRange;
+        document.getElementById('baseRateDisplay').innerText = state.baseConsumption.toFixed(1);
+
+        // แจ้งเตือนถ้าน้ำมันเหลือน้อยกว่า 25% หรือวิ่งได้ไม่ถึง 35 กม.
+        const alertBox = document.getElementById('lowFuelAlert');
+        if (pct <= 25 || estRange <= 35) {
+            alertBox.style.display = 'block';
+            document.getElementById('estRangeAlert').innerText = estRange;
+        } else {
+            alertBox.style.display = 'none';
+        }
+
+        // แสดงประวัติการเดินทาง
+        const historyEl = document.getElementById('tripHistory');
+        if (state.trips.length === 0) {
+            historyEl.innerHTML = '<p style="color:#64748b; font-size:0.9rem;">ยังไม่มีประวัติการเดินทาง</p>';
+        } else {
+            historyEl.innerHTML = state.trips.map((t, i) => `
+                <div class="history-item" onclick="viewTripOnMap(${i})" style="cursor:pointer;">
+                    <div style="display:flex; justify-content:space-between;">
+                        <strong>📍 ทริปวันที่ ${t.startTime}</strong>
+                        <span style="color:var(--primary);">ดูเส้นทาง ↗</span>
+                    </div>
+                    <div style="color:#94a3b8; font-size:0.85rem; margin-top:4px;">
+                        ระยะทาง: ${t.distance.toFixed(2)} กม. | ใช้น้ำมัน: ${t.fuelUsed.toFixed(3)} ลิตร
+                    </div>
+                </div>
+            `).join('');
+        }
+    }
+
+    updateUI();
+</script>
+</body>
+</html>
